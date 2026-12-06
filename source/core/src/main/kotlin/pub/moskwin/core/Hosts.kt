@@ -37,13 +37,14 @@ class Hosts(bases: List<String> = DEFAULT, startIndex: Int = 0) {
 
     companion object {
         /**
-         * Первый адрес проверен 2026-11-15 (отвечает 401 без токена).
-         * Остальные взяты из сторонних клиентов и вживую не проверялись.
+         * 2026-12-06 `kino.watch` работал с перебоями: то 401 через 6–10 секунд, то 404
+         * и 502 от nginx. `api.srvkp.com` и `api.service-kp.com` в это время стабильно
+         * отвечали JSON и выдавали код входа, поэтому стоят первыми.
          */
         val DEFAULT = listOf(
-            "https://kino.watch/api",
             "https://api.srvkp.com",
             "https://api.service-kp.com",
+            "https://kino.watch/api",
         )
     }
 }

@@ -21,6 +21,12 @@ internal val LenientJson = Json {
 internal class RawResponse(val status: Int, val body: String) {
     val ok: Boolean get() = status in 200..299
 
+    /**
+     * Ответ не от API, а от веб-сервера перед ним: страница nginx (404, 502) или
+     * заглушка регистратора на просроченном домене. API отвечает только JSON.
+     */
+    val isHtml: Boolean get() = body.trimStart().startsWith("<")
+
     fun toException(): ApiException {
         val obj = runCatching { LenientJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
         fun field(name: String) = obj?.get(name)?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
@@ -35,7 +41,8 @@ internal class RawResponse(val status: Int, val body: String) {
 /**
  * Отправка запросов с перебором адресов.
  *
- * Переходит к следующему адресу при сетевой ошибке и при ответах 502/503/504.
+ * Переходит к следующему адресу при сетевой ошибке, при ответах 502/503/504 и при
+ * HTML вместо JSON (так отвечал `kino.watch` во время сбоя 2026-12-06: 404 и 502 от nginx).
  * Запросы с [failover] = false (переключатели, повтор которых отменяет действие)
  * идут только на текущий адрес и не повторяются.
  */
@@ -79,7 +86,7 @@ internal class Transport(
                 val began = System.nanoTime()
                 val response = executeWithRateLimit(request, retry = failover)
                 onRequest?.invoke(path, response.status, (System.nanoTime() - began) / 1_000_000, response.body.length)
-                if (response.status in GATEWAY_ERRORS || response.status in skipHostOn) {
+                if (response.status in GATEWAY_ERRORS || response.status in skipHostOn || response.isHtml) {
                     lastError = response.toException()
                     continue
                 }

@@ -94,6 +94,11 @@
   принимает оба названия (`KIDS_FOLDER_TITLES`).
 - `kino.watch/api` не обслуживает `device/<id>/settings` (404); смена сервера уходит на
   запасные адреса `api.srvkp.com` / `api.service-kp.com` — они работают с тем же токеном.
+- Сбой 2026-12-06. У официального ТВ-приложения истёк домен `smarttvcdn.online`
+  (заглушка Namecheap, HTTPS обрывается). `kino.watch/api` работал с перебоями: 401 через
+  6–10 секунд, 404 и 502 страницами nginx. `api.srvkp.com` и `api.service-kp.com` отвечали
+  стабильно, ключ `xbmc` принимали. Поэтому они теперь первые в списке, а HTML вместо JSON
+  считается отказом адреса и запрос уходит на следующий.
 - Серверов два: Нидерланды (id 1) и Россия (id 3).
 - `items/<id>`, `items/search`, `bookmarks/get-item-folders`, `bookmarks/add` и
   `bookmarks/remove-item` совпадают с документацией. `nolinks=1` ссылки всё равно

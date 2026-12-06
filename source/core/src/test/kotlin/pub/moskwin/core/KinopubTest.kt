@@ -74,6 +74,19 @@ class KinopubTest {
         assertEquals("Bearer a", good.takeRequest().getHeader("Authorization"))
     }
 
+    @Test fun `html page from web server falls over to next host`() = runTest {
+        val nginx = server()
+        val good = server()
+        nginx.enqueue(MockResponse().setResponseCode(404).setHeader("Content-Type", "text/html")
+            .setBody("<html><head><title>404 Not Found</title></head></html>"))
+        good.enqueue(json("""{"status":200,"user":{"username":"u"}}"""))
+        val kp = client(InMemoryTokenStore(Tokens("a", "r", 9_999)), nginx.base(), good.base())
+
+        kp.get("user")
+        assertEquals(1, kp.hosts.currentIndex)
+        assertEquals(1, good.requestCount)
+    }
+
     @Test fun `all hosts down reports no host available`() = runTest {
         val dead = server().also { it.shutdown() }
         val kp = client(InMemoryTokenStore(Tokens("a", "r", 9_999)), dead.base())
