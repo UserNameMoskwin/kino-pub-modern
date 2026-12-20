@@ -41,10 +41,13 @@ internal class RawResponse(val status: Int, val body: String) {
 /**
  * Отправка запросов с перебором адресов.
  *
- * Переходит к следующему адресу при сетевой ошибке, при ответах 502/503/504 и при
- * HTML вместо JSON (так отвечал `kino.watch` во время сбоя 2026-12-06: 404 и 502 от nginx).
- * Запросы с [failover] = false (переключатели, повтор которых отменяет действие)
- * идут только на текущий адрес и не повторяются.
+ * Переходит к следующему адресу при сетевой ошибке (в том числе по таймауту), при ответах
+ * 502/503/504 и при HTML вместо JSON (так отвечал `kino.watch` во время сбоя 2026-12-06:
+ * 404 и 502 от nginx). Если ни один адрес не ответил, круг повторяется через паузу, всего
+ * до [MAX_ROUNDS] кругов: во время сбоя 2026-12-20 все адреса отдавали 502 на две трети
+ * запросов, а остальные обрабатывали за 5–13 секунд.
+ * Запросы с [failover] = false (переключатели, повтор которых отменяет действие,
+ * и обновление токена) идут только на текущий адрес и не повторяются.
  */
 internal class Transport(
     private val http: OkHttpClient,
@@ -63,37 +66,54 @@ internal class Transport(
         failover: Boolean = true,
         /**
          * Ответы, при которых тоже пробуем следующий адрес: путь, который один из
-         * адресов не обслуживает. Рабочим такой адрес после успеха не запоминается.
+         * адресов не обслуживает. Рабочим такой адрес после успеха не запоминается,
+         * в следующих кругах он пропускается.
          */
         skipHostOn: Set<Int> = emptySet(),
     ): RawResponse {
-        val candidates = hosts.candidates().let { if (failover) it else it.take(1) }
+        val started = System.nanoTime()
+        val unsupported = mutableSetOf<Int>()
         var lastError: Throwable? = null
-        for (base in candidates) {
-            val url = base.resolve(path).apply {
-                query.forEach { (k, v) -> if (v != null) addQueryParameter(k, v) }
-            }.build()
-            val request = Request.Builder().url(url).apply {
-                header("Accept", "application/json")
-                if (bearer != null) header("Authorization", "Bearer $bearer")
-                if (form != null) {
-                    post(FormBody.Builder().apply {
-                        form.forEach { (k, v) -> if (v != null) add(k, v) }
-                    }.build())
+        for (round in 0 until if (failover) MAX_ROUNDS else 1) {
+            if (round > 0) {
+                if ((System.nanoTime() - started) / 1_000_000 > ROUNDS_BUDGET_MS) break
+                delay(retryDelayMs)
+            }
+            val candidates = hosts.candidates()
+                .let { if (failover) it else it.take(1) }
+                .filter { it.index !in unsupported }
+            if (candidates.isEmpty()) break
+            for (base in candidates) {
+                val url = base.resolve(path).apply {
+                    query.forEach { (k, v) -> if (v != null) addQueryParameter(k, v) }
+                }.build()
+                val request = Request.Builder().url(url).apply {
+                    header("Accept", "application/json")
+                    if (bearer != null) header("Authorization", "Bearer $bearer")
+                    if (form != null) {
+                        post(FormBody.Builder().apply {
+                            form.forEach { (k, v) -> if (v != null) add(k, v) }
+                        }.build())
+                    }
+                }.build()
+                try {
+                    val began = System.nanoTime()
+                    val response = executeWithRateLimit(request, retry = failover)
+                    onRequest?.invoke(path, response.status, (System.nanoTime() - began) / 1_000_000, response.body.length)
+                    if (response.status in skipHostOn) {
+                        unsupported += base.index
+                        lastError = response.toException()
+                        continue
+                    }
+                    if (response.status in GATEWAY_ERRORS || response.isHtml) {
+                        lastError = response.toException()
+                        continue
+                    }
+                    if (skipHostOn.isEmpty()) hosts.markWorking(base.index)
+                    return response
+                } catch (e: IOException) {
+                    lastError = e
                 }
-            }.build()
-            try {
-                val began = System.nanoTime()
-                val response = executeWithRateLimit(request, retry = failover)
-                onRequest?.invoke(path, response.status, (System.nanoTime() - began) / 1_000_000, response.body.length)
-                if (response.status in GATEWAY_ERRORS || response.status in skipHostOn || response.isHtml) {
-                    lastError = response.toException()
-                    continue
-                }
-                if (skipHostOn.isEmpty()) hosts.markWorking(base.index)
-                return response
-            } catch (e: IOException) {
-                lastError = e
             }
         }
         if (!failover && lastError is IOException) throw lastError
@@ -112,8 +132,14 @@ internal class Transport(
         }
     }
 
-    private companion object {
+    internal companion object {
         val GATEWAY_ERRORS = setOf(502, 503, 504)
         const val MAX_RATE_LIMIT_RETRIES = 2
+
+        /** Сколько раз обойти все адреса, прежде чем сдаться. */
+        const val MAX_ROUNDS = 4
+
+        /** После скольких миллисекунд новый круг уже не начинается. */
+        const val ROUNDS_BUDGET_MS = 60_000L
     }
 }

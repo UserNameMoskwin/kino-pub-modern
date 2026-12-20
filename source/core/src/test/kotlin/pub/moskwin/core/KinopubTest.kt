@@ -93,6 +93,42 @@ class KinopubTest {
         assertFailsWith<NoHostAvailableException> { kp.get("user") }
     }
 
+    @Test fun `round of gateway errors on every host is repeated`() = runTest {
+        val first = server()
+        val second = server()
+        first.enqueue(json("gateway", 502))
+        first.enqueue(json("gateway", 503))
+        second.enqueue(MockResponse().setResponseCode(502).setBody("<html>502 Bad Gateway</html>"))
+        second.enqueue(json("""{"status":200,"user":{"username":"u"}}"""))
+        val kp = client(InMemoryTokenStore(Tokens("a", "r", 9_999)), first.base(), second.base())
+
+        kp.get("user")
+        assertEquals(2, first.requestCount)
+        assertEquals(2, second.requestCount)
+        assertEquals(1, kp.hosts.currentIndex)
+    }
+
+    @Test fun `host without the path is not asked again in later rounds`() = runTest {
+        val main = server()
+        val spare = server()
+        main.enqueue(json("""{"status":404}""", 404))
+        spare.enqueue(json("gateway", 502))
+        spare.enqueue(json("""{"status":200}"""))
+        val kp = client(InMemoryTokenStore(Tokens("a", "r", 9_999)), main.base(), spare.base())
+
+        kp.setServer(deviceId = 7, serverId = 3)
+        assertEquals(1, main.requestCount)
+        assertEquals(2, spare.requestCount)
+    }
+
+    @Test fun `gives up after the last round`() = runTest {
+        val s = server()
+        repeat(Transport.MAX_ROUNDS) { s.enqueue(json("gateway", 502)) }
+        val kp = client(InMemoryTokenStore(Tokens("a", "r", 9_999)), s.base())
+        assertFailsWith<NoHostAvailableException> { kp.get("user") }
+        assertEquals(Transport.MAX_ROUNDS, s.requestCount)
+    }
+
     @Test fun `expired token is refreshed before the request`() = runTest {
         val s = server()
         s.enqueue(json("""{"access_token":"a2","refresh_token":"r2","expires_in":3600}"""))

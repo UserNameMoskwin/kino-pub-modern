@@ -9,6 +9,17 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.serializer
 import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+/**
+ * HTTP-клиент для API. Ответа ждёт до 30 секунд, а не 10, как OkHttp по умолчанию:
+ * под нагрузкой сервер отвечает за 5–13 секунд (сбой 2026-12-20). Обрыв на 10-й секунде
+ * опасен и для обновления токена: сервер может успеть его выполнить, одноразовый
+ * refresh_token сгорит, и следующая попытка разлогинит.
+ */
+fun apiHttpClient(): OkHttpClient = OkHttpClient.Builder()
+    .readTimeout(30, TimeUnit.SECONDS)
+    .build()
 
 /**
  * Точка входа в API: вход, авторизованные запросы, перебор адресов.
@@ -20,7 +31,7 @@ class Kinopub(
     credentials: ClientCredentials,
     store: TokenStore,
     val hosts: Hosts = Hosts(),
-    http: OkHttpClient = OkHttpClient(),
+    http: OkHttpClient = apiHttpClient(),
     now: () -> Long = { System.currentTimeMillis() / 1000 },
     retryDelayMs: Long = 3_000,
 ) {
